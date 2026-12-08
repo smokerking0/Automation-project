@@ -77,6 +77,12 @@ except ImportError:
     HAS_TRENDING = False
 
 try:
+    from discovery import discover_trending as _discover_multi
+    HAS_DISCOVERY = True
+except ImportError:
+    HAS_DISCOVERY = False
+
+try:
     from learning import generate_workflow, workflow_to_scenes, validate_workflow
     HAS_LEARNING = True
 except ImportError:
@@ -246,18 +252,27 @@ class DailyTechWorkflow:
         match the field's keywords (used when a user picks one category);
         otherwise a general pool fallback keeps menus from being empty.
         """
-        if not HAS_TRENDING:
-            print("  [trending] youtube_trending.py unavailable")
-            return []
-        src = "YouTube Data API" if self.youtube_api_key else "RSS feeds (no key)"
         label = dict(FIELD_MENU).get(field, "General")
-        print(f"  [trending] field={label} | fetching from: {src}")
-        try:
-            items = YouTubeTrending(api_key=self.youtube_api_key, timeout=15).discover(
-                top_n=top_n, field=field, field_strict=field_strict)
-        except Exception as e:
-            print(f"  [trending] failed: {e}")
-            return []
+        print(f"  [trending] field={label} | multi-source discovery")
+
+        items = []
+        if HAS_DISCOVERY:
+            try:
+                items = _discover_multi(top_n=top_n, field=field, api_key=self.youtube_api_key)
+            except Exception as e:
+                print(f"  [trending] discovery failed: {e}")
+                items = []
+
+        # Fallback to the legacy YouTube-only discoverer.
+        if not items and HAS_TRENDING:
+            print("  [trending] falling back to YouTube-only discoverer")
+            src = "YouTube Data API" if self.youtube_api_key else "RSS feeds (no key)"
+            try:
+                items = YouTubeTrending(api_key=self.youtube_api_key, timeout=15).discover(
+                    top_n=top_n, field=field, field_strict=field_strict)
+            except Exception as e:
+                print(f"  [trending] failed: {e}")
+                items = []
 
         # Skip topics already used (prevents the same trending item from being
         # picked again and again across runs).
@@ -1008,13 +1023,38 @@ class DailyTechWorkflow:
 
     def discover_trending(self, top_n: int = 12, field: str = "") -> list:
         """Fetch trending topics (API if key set, else RSS), filtered by field."""
-        if not HAS_TRENDING:
-            print("  Trending module unavailable.")
-            return []
-        items = YouTubeTrending(api_key=self.youtube_api_key, timeout=15).discover(top_n=top_n, field=field)
-        src = "YouTube Data API" if self.youtube_api_key else "RSS feeds (no key)"
         label = dict(FIELD_MENU).get(field, "General")
-        print(f"  Found {len(items)} trending topics via {src} (field: {label}).\n")
+        print(f"  Discovering trending topics (field: {label})...\n")
+
+        items = []
+        if HAS_DISCOVERY:
+            try:
+                items = _discover_multi(top_n=top_n, field=field, api_key=self.youtube_api_key)
+            except Exception as e:
+                print(f"  [trending] discovery failed: {e}")
+                items = []
+
+        if not items and HAS_TRENDING:
+            print("  Falling back to YouTube-only discoverer...")
+            try:
+                items = YouTubeTrending(api_key=self.youtube_api_key, timeout=15).discover(
+                    top_n=top_n, field=field)
+            except Exception as e:
+                print(f"  [trending] failed: {e}")
+                items = []
+
+        try:
+            used = { (r.get("title") or "").strip().lower() for r in self.tracker.get_summary() }
+            if used:
+                filtered = [it for it in items
+                            if (it.title or "").strip().lower() not in used
+                            and (it.topic_dict.get("title") or "").strip().lower() not in used]
+                if filtered:
+                    items = filtered
+        except Exception:
+            pass
+
+        print(f"  Found {len(items)} trending topics.\n")
         for i, it in enumerate(items, 1):
             print(f"{i}. {it.display()}")
         return items

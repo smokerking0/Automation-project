@@ -284,8 +284,13 @@ class VideoApp:
     def _load_quick(self):
         titles = None
         try:
-            from youtube_trending import YouTubeTrending, _resolve_api_key
-            items = YouTubeTrending(api_key=_resolve_api_key()).discover(top_n=12)
+            try:
+                from discovery import discover_trending as _disc
+                from youtube_trending import _resolve_api_key
+                items = _disc(top_n=12, api_key=_resolve_api_key())
+            except Exception:
+                from youtube_trending import YouTubeTrending, _resolve_api_key
+                items = YouTubeTrending(api_key=_resolve_api_key()).discover(top_n=12)
             # Skip already-used topics so the quick buttons rotate fresh content.
             try:
                 import csv, os
@@ -528,8 +533,13 @@ class VideoApp:
     def _fetch_trending(self):
         items = []
         try:
-            from youtube_trending import YouTubeTrending, _resolve_api_key
-            items = YouTubeTrending(api_key=_resolve_api_key()).discover(top_n=12)
+            try:
+                from discovery import discover_trending as _disc
+                from youtube_trending import _resolve_api_key
+                items = _disc(top_n=12, api_key=_resolve_api_key())
+            except Exception:
+                from youtube_trending import YouTubeTrending, _resolve_api_key
+                items = YouTubeTrending(api_key=_resolve_api_key()).discover(top_n=12)
         except Exception as e:
             print(traceback.format_exc())
             self.root.after(0, lambda: self._update_status(f"Trending failed: {e}", 0))

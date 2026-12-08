@@ -1509,31 +1509,63 @@ def choose_visual_type(step: WorkflowStep) -> str:
     """Decide the visual for a step from its content. The renderer uses this
     to pick layout + animation, so the picture always matches the meaning."""
     sec = step.section
+    narration = (step.narration or "").lower()
+    vc = step.visual_content or {}
+    
+    # Error and success states
     if step.error_example or sec == "error":
         return "error_scene"
+    if step.expected_output and ("success" in narration or "complete" in narration or "verified" in narration):
+        return "success_scene"
+    
+    # Code and terminal content
     if step.code and not step.command:
         return "code_scene"
-    if step.config:
-        return "config_scene"
     if step.commands or step.command:
         return "terminal_scene"
-    if step.expected_output:
-        return "success_scene"
+    if step.config:
+        return "config_scene"
+    
+    # GUI/form content
     if step.actions and any(a.get("action") in ("click", "navigate") for a in step.actions):
         return "gui_scene"
     if any(a.get("action") in ("type", "enter") for a in step.actions):
         return "form_scene"
-    if sec == "summary":
-        return "workflow_scene"
-    vc = step.visual_content or {}
-    if vc.get("kind") in ("network", "flow", "diagram"):
-        return "diagram_scene"
     if vc.get("fields"):
         return "form_scene"
+    
+    # Diagrams and architecture
+    if vc.get("kind") in ("network", "flow", "diagram", "architecture"):
+        return "diagram_scene"
+    if any(kw in narration for kw in ["architecture", "diagram", "flow", "process", "system"]):
+        if len(step.bullets) >= 2:
+            return "diagram_scene"
+    
+    # Comparison content
+    if any(kw in narration for kw in ["vs", "versus", "compare", "difference", "tradeoff", "trade-off"]):
+        return "comparison_scene"
+    
+    # Statistics and numerical data
+    if any(kw in narration for kw in ["statistic", "percentage", "percent", "rate", "metric", "benchmark", "number"]):
+        return "statistic_scene"
+    
+    # Timeline and historical content
+    if any(kw in narration for kw in ["history", "timeline", "evolution", "milestone", "year", "chronological", "progression"]):
+        return "timeline_scene"
+    
+    # Lists and categorized content
+    if len(step.bullets) >= 3:
+        return "list_scene"
+    if sec in ("example", "verification") and len(step.bullets) >= 2:
+        return "list_scene"
+    
+    # Workflow and summary
+    if sec == "summary":
+        return "workflow_scene"
     if sec in ("introduction", "step") and vc.get("nodes"):
         return "workflow_scene"
-    if len(step.bullets) >= 3 and sec in ("example", "verification"):
-        return "list_scene"
+    
+    # Default: title scene for important statements
     return "title_scene"
 
 
@@ -1764,18 +1796,165 @@ _STYLE_BY_DOMAIN = {
 _ANIM_BY_VISUAL = {
     "terminal_scene": "typewriter",
     "code_scene": "typewriter",
-    "config_scene": "fade",
+    "config_scene": "slide_up",
     "form_scene": "fade",
-    "dialog_scene": "fade",
-    "error_scene": "fade",
+    "dialog_scene": "slide_up",
+    "error_scene": "shake",
     "success_scene": "slide_up",
     "workflow_scene": "fade",
     "diagram_scene": "fade",
-    "comparison_scene": "fade",
+    "comparison_scene": "slide_left",
     "gui_scene": "fade",
-    "list_scene": "fade",
-    "title_scene": "fade",
+    "list_scene": "slide_up",
+    "title_scene": "ken_burns",
+    "statistic_scene": "zoom_breathe",
+    "timeline_scene": "slide_right",
 }
+
+
+def _extract_visual_data(step: WorkflowStep, vtype: str) -> dict:
+    """Extract relevant visual data from a step's content for the renderer.
+    
+    This ensures the visual_content contains meaningful data that represents
+    the actual context of the narration, not just generic placeholders.
+    """
+    vc = dict(step.visual_content or {})
+    narration = step.narration or ""
+    bullets = step.bullets or []
+    
+    # Ensure title is set
+    if "title" not in vc:
+        vc["title"] = step.title
+    
+    # For list_scene: ensure items reflect the bullets
+    if vtype == "list_scene":
+        if "items" not in vc or not vc["items"]:
+            vc["items"] = bullets if bullets else [step.title]
+    
+    # For comparison_scene: extract comparison points from narration
+    if vtype == "comparison_scene":
+        if "left" not in vc:
+            # Try to extract comparison from narration
+            left_items = []
+            right_items = []
+            # Look for "vs", "versus", "compared to" patterns
+            if "vs" in narration.lower() or "versus" in narration.lower():
+                parts = narration.split("vs" if "vs" in narration.lower() else "versus")
+                if len(parts) >= 2:
+                    left_items = [p.strip()[:60] for p in parts[0].split(".") if p.strip()][:3]
+                    right_items = [p.strip()[:60] for p in parts[1].split(".") if p.strip()][:3]
+            vc["left"] = {"title": "Option A", "items": left_items or bullets[:3]}
+            vc["right"] = {"title": "Option B", "items": right_items or bullets[3:6]}
+    
+    # For statistic_scene: extract numbers/percentages from narration
+    if vtype == "statistic_scene":
+        if "stats" not in vc:
+            import re
+            # Find numbers, percentages, and metrics in narration
+            numbers = re.findall(r'\d+(?:\.\d+)?%?', narration)
+            stats = []
+            for num in numbers[:6]:
+                stats.append({"value": num, "label": ""})
+            if not stats:
+                stats = [{"value": "Key", "label": step.title[:40]}]
+            vc["stats"] = stats
+    
+    # For timeline_scene: extract chronological events
+    if vtype == "timeline_scene":
+        if "events" not in vc:
+            # Use bullets as events, or split narration into sentences
+            if bullets:
+                vc["events"] = bullets[:8]
+            else:
+                sentences = [s.strip() for s in narration.split(".") if s.strip()][:8]
+                vc["events"] = sentences
+    
+    # For diagram_scene: extract nodes/process steps
+    if vtype == "diagram_scene":
+        if "nodes" not in vc:
+            if bullets:
+                vc["nodes"] = bullets[:6]
+            else:
+                sentences = [s.strip()[:40] for s in narration.split(".") if s.strip()][:6]
+                vc["nodes"] = sentences if sentences else [step.title]
+    
+    # For workflow_scene: extract process steps
+    if vtype == "workflow_scene":
+        if "nodes" not in vc:
+            if bullets:
+                vc["nodes"] = bullets[:6]
+            else:
+                vc["nodes"] = [step.title]
+    
+    # For terminal_scene: ensure lines reflect commands
+    if vtype == "terminal_scene":
+        if "lines" not in vc or not vc["lines"]:
+            if step.commands:
+                vc["lines"] = [{"prompt": "$", "cmd": cmd, "output": ""} for cmd in step.commands[:5]]
+            elif step.command:
+                vc["lines"] = [{"prompt": "$", "cmd": step.command, "output": ""}]
+            else:
+                vc["lines"] = [{"prompt": "$", "cmd": step.title, "output": ""}]
+    
+    # For code_scene: ensure code is set
+    if vtype == "code_scene":
+        if "code" not in vc or not vc["code"]:
+            vc["code"] = step.code or step.title
+        if "filename" not in vc:
+            vc["filename"] = f"{step.title[:20].replace(' ', '_')}.py"
+    
+    # For config_scene: ensure entries reflect config
+    if vtype == "config_scene":
+        if "entries" not in vc or not vc["entries"]:
+            if step.config:
+                vc["entries"] = [line.split("=") for line in step.config.split("\n") if "=" in line][:6]
+            else:
+                vc["entries"] = [["setting", "value"]]
+        if "title" not in vc:
+            vc["title"] = step.title
+    
+    # For error_scene: ensure error details
+    if vtype == "error_scene":
+        if "title" not in vc:
+            vc["title"] = step.error_example or step.title
+        if "detail" not in vc:
+            vc["detail"] = step.narration[:100] if step.narration else ""
+    
+    # For success_scene: ensure success message
+    if vtype == "success_scene":
+        if "title" not in vc:
+            vc["title"] = "Success"
+        if "detail" not in vc:
+            vc["detail"] = step.title
+    
+    # For form_scene: ensure fields
+    if vtype == "form_scene":
+        if "fields" not in vc or not vc["fields"]:
+            if bullets:
+                vc["fields"] = [[b, ""] for b in bullets[:6]]
+            else:
+                vc["fields"] = [["Input", "value"]]
+    
+    # For gui_scene: ensure elements
+    if vtype == "gui_scene":
+        if "window" not in vc:
+            vc["window"] = step.title
+        if "elements" not in vc:
+            vc["elements"] = []
+    
+    # For dialog_scene: ensure messages
+    if vtype == "dialog_scene":
+        if "messages" not in vc:
+            vc["messages"] = [{"from": "system", "text": step.title}]
+    
+    # For title_scene: ensure title and subtitle
+    if vtype == "title_scene":
+        if "title" not in vc:
+            vc["title"] = step.title
+        if "subtitle" not in vc and step.bullets:
+            vc["subtitle"] = step.bullets[0][:60] if step.bullets else ""
+    
+    return vc
 
 
 def workflow_to_scenes(script: WorkflowScript) -> List[Scene]:
@@ -1784,6 +1963,8 @@ def workflow_to_scenes(script: WorkflowScript) -> List[Scene]:
     domain = script.domain
     for st in script.steps:
         vtype = st.visual_type or choose_visual_type(st)
+        # Extract relevant visual data from the step content
+        visual_content = _extract_visual_data(st, vtype)
         scene = Scene(
             text=st.title,
             title_text=st.title,
@@ -1796,7 +1977,7 @@ def workflow_to_scenes(script: WorkflowScript) -> List[Scene]:
             bullet_points=st.bullets or None,
             background_prompt=f"{domain} {st.title}",
             visual_type=vtype,
-            visual_content=st.visual_content or {},
+            visual_content=visual_content,
         )
         scenes.append(scene)
     return scenes

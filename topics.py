@@ -918,6 +918,29 @@ class TechTopicGenerator:
         # the static library which is mostly template filler.
         if research_text and len(research_text) > 80:
             return self._extract_research_sentence(point, research_text, topic)
+        
+        # Try to get real research using TopicResearch if available
+        if HAS_RESEARCH and TopicResearch is not None:
+            try:
+                researcher = TopicResearch()
+                research_results = researcher.search_snippets(point, num_results=3)
+                if research_results:
+                    # Combine research results into a coherent expansion
+                    research_parts = []
+                    for result in research_results[:2]:
+                        title = result.get('title', '')
+                        snippet = result.get('snippet', '')
+                        if snippet and len(snippet) > 50:
+                            research_parts.append(f"{title}: {snippet}")
+                    
+                    if research_parts:
+                        combined = " ".join(research_parts)
+                        # Limit length and clean up
+                        if len(combined) > 500:
+                            combined = combined[:497] + "..."
+                        return combined
+            except Exception as e:
+                print(f"[topics] Research failed for '{point}': {e}")
 
         # Try exact match in content library, strip leading title
         # Library is mostly filler — skip it if it looks generic.
@@ -1319,6 +1342,10 @@ class TechTopicGenerator:
         # Enforce the 700-1,200 word narration target so videos explain the
         # topic in real depth instead of a few short sentences.
         scenes = self._pad_scene_voiceovers(scenes, info, target_duration)
+
+        # Give every scene a content-derived text visual so the renderer shows
+        # the actual script as a formatted visual, not a generic background.
+        scenes = self._attach_scene_visuals(scenes)
         
         # Thumbnail text based on difficulty
         if difficulty == "beginner":
@@ -1367,6 +1394,117 @@ class TechTopicGenerator:
             "points": points,
             "outro": outro,
         }
+
+    # ------------------------------------------------------------------
+    # Text-forward visual metadata
+    # ------------------------------------------------------------------
+    # Every scene gets a visual_type + visual_content so the renderer builds
+    # an actual formatted text visual (title card, bullet list, comparison,
+    # statistic, timeline, diagram or text card) instead of falling back to a
+    # generic background. This keeps the on-screen picture aligned with what
+    # the narrator is saying.
+    _COMPARISON_RE = re.compile(
+        r"\b(vs\.?|versus|compare|comparison|difference|better than|trade-?off)\b",
+        re.IGNORECASE,
+    )
+    _TIMELINE_RE = re.compile(
+        r"\b(history|timeline|evolution|milestone|origins|in (?:19|20)\d{2}|since)\b",
+        re.IGNORECASE,
+    )
+    _PROCESS_RE = re.compile(
+        r"\b(step|process|workflow|pipeline|stage|phase|first|then|next|finally)\b",
+        re.IGNORECASE,
+    )
+    _STAT_RE = re.compile(
+        r"\d+(?:\.\d+)?\s?(?:%|x|times|million|billion|thousand|ms|fps|gb|tb|mb|kb|hours?|minutes?|seconds?)",
+        re.IGNORECASE,
+    )
+
+    @staticmethod
+    def _split_sentences(text: str, limit: int = 6) -> List[str]:
+        parts = re.split(r"(?<=[.!?])\s+", (text or "").strip())
+        return [p.strip() for p in parts if len(p.strip()) > 12][:limit]
+
+    @staticmethod
+    def _shorten(text: str, limit: int = 70) -> str:
+        text = (text or "").strip()
+        if len(text) <= limit:
+            return text
+        cut = text[: limit - 1].rsplit(" ", 1)[0]
+        return (cut or text[: limit - 1]).rstrip(".,;:") + "…"
+
+    def _scene_visual(self, scene: Scene, index: int, total: int) -> tuple:
+        """Choose a visual_type and build visual_content from a scene.
+
+        The decision is driven by the actual scene text, narration, bullets
+        and diagram hints, never by a fixed per-position template.
+        """
+        text = (scene.text or "").strip()
+        narration = (scene.voiceover or "").strip()
+        bullets = [b.strip() for b in (scene.bullet_points or []) if (b or "").strip()]
+        low = f"{text} {narration}"
+        vc: dict = {"title": text or "Overview"}
+
+        # A purpose-built technical diagram wins when the scene carries one.
+        if scene.diagram_type:
+            vc["kind"] = scene.diagram_type
+            vc["nodes"] = (bullets[:6]
+                           or [self._shorten(s, 40) for s in self._split_sentences(narration, 5)]
+                           or [text or "Step"])
+            return "diagram_scene", vc
+
+        first, last = index == 0, index == total - 1
+
+        if first:
+            sub = self._split_sentences(narration, 1)
+            vc["subtitle"] = self._shorten(sub[0] if sub else narration, 95)
+            return "title_scene", vc
+
+        if last:
+            nodes = (bullets[:6]
+                     or [self._shorten(s, 45) for s in self._split_sentences(narration, 5)])
+            if len(nodes) >= 2:
+                vc["nodes"] = nodes
+                return "workflow_scene", vc
+            vc["subtitle"] = self._shorten(narration, 95)
+            return "title_scene", vc
+
+        if self._COMPARISON_RE.search(low) and len(bullets) >= 2:
+            mid = (len(bullets) + 1) // 2
+            vc["left"] = {"title": "Option A", "items": bullets[:mid]}
+            vc["right"] = {"title": "Option B", "items": bullets[mid:] or bullets[:mid]}
+            return "comparison_scene", vc
+
+        stats = self._STAT_RE.findall(narration)
+        if len(stats) >= 2:
+            vc["stats"] = [{"value": s, "label": ""} for s in stats[:6]]
+            return "statistic_scene", vc
+
+        if self._TIMELINE_RE.search(low) and len(bullets) >= 2:
+            vc["events"] = bullets[:8]
+            return "timeline_scene", vc
+
+        if len(bullets) >= 2:
+            vc["items"] = bullets[:8]
+            return "list_scene", vc
+
+        if self._PROCESS_RE.search(low):
+            nodes = self._split_sentences(narration, 5) or [text or "Step"]
+            vc["nodes"] = [self._shorten(s, 45) for s in nodes]
+            return "workflow_scene", vc
+
+        # Default: a readable text card carrying the key explanation.
+        body = " ".join(self._split_sentences(narration, 3)) or narration or text
+        vc["body"] = self._shorten(body, 320)
+        return "text_scene", vc
+
+    def _attach_scene_visuals(self, scenes: List[Scene]) -> List[Scene]:
+        total = len(scenes)
+        for i, scene in enumerate(scenes):
+            vtype, vc = self._scene_visual(scene, i, total)
+            scene.visual_type = vtype
+            scene.visual_content = vc
+        return scenes
 
     def _generate_educational_scenes(self, template: dict, target_minutes: int, 
                                       difficulty: str = "intermediate") -> List[Scene]:

@@ -1,9 +1,9 @@
 """
 Topic Research — fetches live search results for a topic.
 
-Fills the "Search Topic" box in the flowchart by hitting DuckDuckGo's
-HTML endpoint (no API key required). Returns a plain-text summary that
-can be fed into the script generator for more grounded, current scripts.
+Uses DuckDuckGo's search API (ddgs library) to find relevant articles, news,
+and technical documentation. Returns structured results with source attribution
+for grounded, factual video content generation.
 
 Usage
 -----
@@ -11,23 +11,27 @@ Usage
     r = TopicResearch()
     summary = r.research("What is a GPU and why is it important for AI?")
     print(summary)
+    
+    # Get structured results
+    snippets = r.search_snippets("PHP shell vulnerabilities", num_results=5)
+    for s in snippets:
+        print(s['title'], s['url'])
 """
 
 from __future__ import annotations
 
-import html
 import re
 import time
-from typing import Optional
-
-import requests
-
-# requests is installed system-wide (pip 25.3, Python 3.14).
-# If the active venv can't see it, the research step simply returns
-# an empty summary — the pipeline falls back to template-based scripts.
+from typing import List, Dict, Any, Optional
 
 try:
-    import requests as _req
+    from ddgs import DDGS
+    HAS_DDGS = True
+except ImportError:
+    HAS_DDGS = False
+
+try:
+    import requests
     HAS_REQUESTS = True
 except ImportError:
     HAS_REQUESTS = False
@@ -35,49 +39,29 @@ except ImportError:
 
 class TopicResearch:
     """
-    Lightweight web research tool.
+    Lightweight web research tool using DuckDuckGo search API.
 
     Public methods
     --------------
     research(topic: str, num_results: int = 5) -> str
         Returns a paragraph summarising the top search snippets.
     search_snippets(topic: str, num_results: int = 5) -> list[dict]
-        Raw structured results: [{"title":..., "snippet":..., "url":...}]
+        Raw structured results: [{"title":..., "snippet":..., "url":..., "source":...}]
+    search_ddg(queries, num_results_per_query: int = 3)
+        Compat shim for topics.py trending fallback.
     """
 
-    def __init__(self, delay: float = 1.0):
-        """
-        Parameters
-        ----------
-        delay : float
-            Seconds to wait between HTTP calls to be polite to DDG.
-        """
+    def __init__(self, delay: float = 0.5):
         self.delay = delay
-        self.session = None
-        if HAS_REQUESTS:
-            self.session = _req.Session()
-            self.session.headers.update({
-                "User-Agent": (
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                    "AppleWebKit/537.36 (KHTML, like Gecko) "
-                    "Chrome/120.0.0.0 Safari/537.36"
-                ),
-                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-                "Accept-Language": "en-US,en;q=0.9",
-            })
-
-    # ------------------------------------------------------------------
-    # Public
-    # ------------------------------------------------------------------
+        self.ddgs = None
+        if HAS_DDGS:
+            self.ddgs = DDGS()
 
     def research(self, topic: str, num_results: int = 5) -> str:
         """
         Ask DuckDuckGo for the topic and return a compact summary.
-
-        The summary is built from the top result snippets and is suitable
-        for feeding into an LLM prompt as "research context".
         """
-        if not HAS_REQUESTS or self.session is None:
+        if not HAS_DDGS or self.ddgs is None:
             return ""
 
         snippets = self.search_snippets(topic, num_results)
@@ -86,98 +70,137 @@ class TopicResearch:
 
         parts = []
         for i, s in enumerate(snippets, 1):
-            parts.append(f"[{i}] {s['title']}: {s['snippet']}")
+            parts.append(f"[{i}] {s['title']}: {s['snippet']} (Source: {s['url']})")
         research_text = " | ".join(parts)
 
-        # Keep it under ~1500 chars so it fits comfortably in prompts
-        if len(research_text) > 1500:
-            research_text = research_text[:1497] + "..."
+        # Keep it under ~2000 chars so it fits comfortably in prompts
+        if len(research_text) > 2000:
+            research_text = research_text[:1997] + "..."
 
         return research_text
 
-    def search_snippets(self, topic: str, num_results: int = 5) -> list:
+    def search_snippets(self, topic: str, num_results: int = 5) -> List[Dict[str, Any]]:
         """
-        Return a list of {title, snippet, url} dicts from DuckDuckGo.
+        Return a list of {title, snippet, url, source} dicts from DuckDuckGo.
         """
-        if not HAS_REQUESTS or self.session is None:
+        if not HAS_DDGS or self.ddgs is None:
             return []
 
         results = []
         try:
-            # DuckDuckGo HTML endpoint
-            url = "https://html.duckduckgo.com/html/"
-            resp = self.session.post(
-                url,
-                data={"q": topic, "format": "html"},
-                timeout=15,
-            )
-            resp.raise_for_status()
-            body = resp.text
+            # Simplify the query for better search results
+            stop_words = {'the', 'a', 'an', 'is', 'are', 'was', 'were', 'be', 'been', 'being',
+                          'have', 'has', 'had', 'do', 'does', 'did', 'will', 'would', 'could',
+                          'should', 'may', 'might', 'must', 'shall', 'can', 'need', 'dare',
+                          'ought', 'used', 'to', 'of', 'in', 'for', 'on', 'with', 'at', 'by',
+                          'from', 'as', 'into', 'through', 'during', 'before', 'after', 'above',
+                          'below', 'between', 'under', 'again', 'further', 'then', 'once', 'here',
+                          'there', 'when', 'where', 'why', 'how', 'all', 'each', 'few', 'more',
+                          'most', 'other', 'some', 'such', 'no', 'nor', 'not', 'only', 'own',
+                          'same', 'so', 'than', 'too', 'very', 'just', 'and', 'but', 'if', 'or',
+                          'because', 'until', 'while', 'about', 'against', 'among', 'throughout',
+                          'despite', 'towards', 'upon', 'concerning', 'definition', 'what', 'types',
+                          'vs', 'versus', 'explained', 'guide', 'tutorial', 'overview',
+                          'introduction', 'basics', 'fundamentals'}
+            
+            # Clean the topic - remove special characters and colons
+            clean_topic = re.sub(r'[^\\w\\s]', ' ', topic.lower())
+            words = clean_topic.split()
+            key_terms = [w for w in words if w not in stop_words and len(w) > 2]
+            simplified_query = ' '.join(key_terms[:4]) if key_terms else topic
+            
+            # Try multiple search variations for better coverage
+            search_variations = [
+                simplified_query,
+                ' '.join(key_terms[:3]) if len(key_terms) >= 3 else simplified_query,
+                ' '.join(key_terms[:2]) if len(key_terms) >= 2 else simplified_query,
+            ]
+            search_variations = list(dict.fromkeys([q for q in search_variations if q]))
 
-            # Parse result blocks — DDG HTML results use this pattern
-            # Results are in <a class="result__a"> (title+url) and
-            # <a class="result__snippet"> (snippet).
-            result_blocks = re.findall(
-                r'<div class="result results_links results_links_deep result--acttype-\d+".*?'
-                r'</div>\s*</div>',
-                body,
-                re.DOTALL,
-            )
-
-            # Fallback: try the simpler regex if DDG changes markup
-            if not result_blocks:
-                result_blocks = re.findall(
-                    r'<a rel="nofollow" class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>.*?'
-                    r'<a class="result__snippet"[^>]*>(.*?)</a>',
-                    body,
-                    re.DOTALL,
-                )
-                for url_match, title_match, snippet_match in result_blocks[:num_results]:
-                    title = re.sub(r"<[^>]+>", "", title_match).strip()
-                    snippet = re.sub(r"<[^>]+>", "", snippet_match).strip()
-                    results.append({
-                        "title": html.unescape(title),
-                        "snippet": html.unescape(snippet),
-                        "url": html.unescape(url_match),
-                    })
-                return results
-
-            for block in result_blocks[:num_results]:
-                # Extract URL (DDG wraps it in /l/?uddg=...)
-                url_match = re.search(
-                    r'<a rel="nofollow" class="result__a"[^>]*href="([^"]+)"',
-                    block,
-                )
-                title_match = re.search(
-                    r'<a rel="nofollow" class="result__a"[^>]*>(.*?)</a>',
-                    block,
-                    re.DOTALL,
-                )
-                snippet_match = re.search(
-                    r'<a class="result__snippet"[^>]*>(.*?)</a>',
-                    block,
-                    re.DOTALL,
-                )
-                if url_match and title_match and snippet_match:
-                    raw_url = url_match.group(1)
-                    # Resolve DDG redirect urls
-                    uddg = re.search(r"uddg=([^&]+)", raw_url)
-                    if uddg:
-                        from urllib.parse import unquote
-                        raw_url = unquote(uddg.group(1))
-                    title = re.sub(r"<[^>]+>", "", title_match.group(1)).strip()
-                    snippet = re.sub(r"<[^>]+>", "", snippet_match.group(1)).strip()
-                    results.append({
-                        "title": html.unescape(title),
-                        "snippet": html.unescape(snippet),
-                        "url": html.unescape(raw_url),
-                    })
-
-            time.sleep(self.delay)
-
+            for search_query in search_variations:
+                try:
+                    search_results = list(self.ddgs.text(
+                        search_query,
+                        max_results=max(1, num_results // len(search_variations))
+                    ))
+                    
+                    for result in search_results:
+                        if not result.get('title'):
+                            continue
+                        
+                        title = result.get('title', '').strip()
+                        snippet = result.get('body', '') or result.get('abstract', '')
+                        url = result.get('href', '') or result.get('url', '')
+                        
+                        if not title or not url:
+                            continue
+                        
+                        # Skip obviously non-technical content
+                        title_lower = title.lower()
+                        if any(skip_term in title_lower for skip_term in [
+                            'funny', 'meme', 'joke', 'cat', 'dog', 'viral', 
+                            'entertainment', 'gaming', 'sports', 'celebrity'
+                        ]):
+                            continue
+                        
+                        results.append({
+                            "title": title,
+                            "snippet": snippet[:500] if snippet else "",  # Limit snippet length
+                            "url": url,
+                            "source": "DuckDuckGo",
+                            "query": search_query,
+                        })
+                    
+                    time.sleep(0.3)  # Be respectful to the search API
+                    
+                except Exception as e:
+                    print(f"[research] Search failed for '{search_query}': {e}")
+                    continue
+            
         except Exception as exc:
-            # Silently fail — research is a bonus, not a blocker
-            results = []
+            print(f"[research] DuckDuckGo search failed: {exc}")
+            return []
+
+        # Deduplicate by URL
+        seen_urls = set()
+        unique_results = []
+        for r in results:
+            if r['url'] not in seen_urls:
+                seen_urls.add(r['url'])
+                unique_results.append(r)
+        
+        return unique_results[:num_results]
+
+    def search_news(self, topic: str, num_results: int = 5) -> List[Dict[str, Any]]:
+        """
+        Search for news articles related to a topic.
+        """
+        if not HAS_DDGS or self.ddgs is None:
+            return []
+
+        results = []
+        try:
+            search_results = list(self.ddgs.news(
+                topic,
+                max_results=num_results
+            ))
+            
+            for result in search_results:
+                if not result.get('title'):
+                    continue
+                
+                results.append({
+                    "title": result.get('title', '').strip(),
+                    "snippet": result.get('body', '') or result.get('abstract', ''),
+                    "url": result.get('url', '') or result.get('href', ''),
+                    "source": result.get('source', 'News'),
+                    "date": result.get('date', ''),
+                    "query": topic,
+                })
+                
+        except Exception as exc:
+            print(f"[research] News search failed: {exc}")
+            return []
 
         return results
 
@@ -190,3 +213,124 @@ class TopicResearch:
                 out.append({"title": r["title"], "body": r["snippet"], "href": r["url"]})
             time.sleep(self.delay)
         return out
+
+    def extract_source_content(self, url: str) -> str:
+        """
+        Extract readable content from a URL.
+        Note: This is a simplified implementation.
+        """
+        if not HAS_REQUESTS:
+            return ""
+        
+        try:
+            import requests
+            response = requests.get(url, timeout=10, headers={
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+            })
+            response.raise_for_status()
+            
+            # Basic content extraction
+            content = response.text
+            
+            # Remove HTML tags
+            import re
+            text = re.sub(r'<script[^>]*>.*?</script>', '', content, flags=re.DOTALL)
+            text = re.sub(r'<style[^>]*>.*?</style>', '', text, flags=re.DOTALL)
+            text = re.sub(r'<[^>]+>', ' ', text)
+            text = re.sub(r'\s+', ' ', text)
+            
+            # Limit length
+            return text[:2000].strip()
+            
+        except Exception as e:
+            print(f"[research] Failed to extract content from {url}: {e}")
+            return ""
+
+
+def validate_research_quality(
+    snippets: List[Dict[str, Any]],
+    min_sources: int = 2,
+    min_snippet_length: int = 50
+) -> Dict[str, Any]:
+    """
+    Validate the quality of research results.
+    
+    Args:
+        snippets: List of research snippets
+        min_sources: Minimum number of independent sources required
+        min_snippet_length: Minimum length for a valid snippet
+    
+    Returns:
+        Dictionary with validation results and quality score
+    """
+    validation = {
+        'is_valid': False,
+        'quality_score': 0.0,
+        'num_sources': len(snippets),
+        'avg_snippet_length': 0,
+        'has_urls': False,
+        'issues': [],
+        'recommendations': []
+    }
+    
+    if not snippets:
+        validation['issues'].append("No research results found")
+        return validation
+    
+    # Calculate average snippet length
+    total_length = sum(len(s.get('snippet', '')) for s in snippets)
+    validation['avg_snippet_length'] = total_length / len(snippets)
+    
+    # Check for URLs (source attribution)
+    has_urls = any(s.get('url') for s in snippets)
+    validation['has_urls'] = has_urls
+    
+    # Check source diversity
+    unique_sources = set(s.get('source', 'unknown') for s in snippets)
+    validation['unique_sources'] = len(unique_sources)
+    
+    # Calculate quality score
+    score = 0.0
+    
+    # Source count
+    if len(snippets) >= min_sources:
+        score += 2.0
+    else:
+        validation['issues'].append(f"Only {len(snippets)} sources found, need at least {min_sources}")
+    
+    # Snippet quality
+    if validation['avg_snippet_length'] >= min_snippet_length:
+        score += 2.0
+    else:
+        validation['issues'].append(f"Snippets too short (avg {validation['avg_snippet_length']:.0f} chars)")
+    
+    # Source attribution
+    if has_urls:
+        score += 2.0
+    else:
+        validation['issues'].append("No source URLs found")
+    
+    # Source diversity
+    if len(unique_sources) >= 2:
+        score += 2.0
+    else:
+        validation['recommendations'].append("Consider diversifying sources")
+    
+    # Content quality (check for technical terms)
+    tech_terms = ['python', 'security', 'code', 'function', 'api', 'data', 'system', 'network']
+    tech_count = sum(1 for s in snippets 
+                     if any(term in s.get('snippet', '').lower() for term in tech_terms))
+    if tech_count >= len(snippets) // 2:
+        score += 2.0
+    else:
+        validation['recommendations'].append("Content may lack technical depth")
+    
+    validation['quality_score'] = min(score, 10.0)
+    validation['is_valid'] = validation['quality_score'] >= 6.0
+    
+    return validation
+
+
+# For backward compatibility
+search = TopicResearch().search_snippets
+find_content = TopicResearch().research

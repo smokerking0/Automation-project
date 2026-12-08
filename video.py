@@ -2011,11 +2011,13 @@ class CinematicVideoGenerator:
         visual_render = None
         visual_opacity = getattr(cfg, "visualizer_opacity", 0.85)
         scene_has_diagram = bool(scene.diagram_type and scene.diagram_data)
+        scene_vtype = getattr(scene, "visual_type", "")
         # Only auto-generate an animated visual when the scene has no
-        # purpose-built technical diagram — otherwise the diagram itself is the
-        # visual and we avoid stacking two competing content layers.
+        # purpose-built technical diagram and no explicit visual_type — the
+        # rich painter (below) or the diagram itself then owns the layout, so
+        # we avoid stacking two competing content layers.
         if (HAS_VISUALIZER and getattr(cfg, "visualizer_enabled", False)
-                and not scene_has_diagram):
+                and not scene_has_diagram and not scene_vtype):
             try:
                 visual_render = build_scene_visual(
                     width=w, height=h,
@@ -2042,7 +2044,6 @@ class CinematicVideoGenerator:
         # code, form, workflow, ...). It owns the frame layout, so heading
         # text and bullets are suppressed below (same rule as the visualizer).
         rich_render = None
-        scene_vtype = getattr(scene, "visual_type", "")
         if (scene_vtype and HAS_VISUALKIT
                 and getattr(cfg, "visualkit_enabled", True)):
             try:

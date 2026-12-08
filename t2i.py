@@ -555,31 +555,47 @@ def analyze_content(text: str, bullets: Optional[List[str]] = None,
         }
         return mapping.get(diagram_type, "infographic")
 
-    # Keyword-based heuristics
+    # Keyword-based heuristics (expanded for better context matching)
     comparison_words = ["vs", "versus", "compared", "difference", "compare",
-                        "pros and cons", "advantage", "disadvantage"]
+                        "pros and cons", "advantage", "disadvantage", "tradeoff",
+                        "trade-off", "alternative", "option"]
     if any(w in text_lower for w in comparison_words):
         return "comparison"
 
     flow_words = ["step", "process", "how", "workflow", "pipeline", "stages",
-                  "sequence", "order", "phase"]
+                  "sequence", "order", "phase", "procedure", "method"]
     if any(w in text_lower for w in flow_words):
         return "flowchart"
 
     timeline_words = ["history", "timeline", "evolution", "milestone",
-                      "year", "chronological", "from.*to"]
+                      "year", "chronological", "from.*to", "progression",
+                      "development", "origins"]
     if any(w in text_lower for w in timeline_words):
         return "timeline"
 
     stat_words = ["percent", "number", "statistic", "data", "growth",
-                  "rate", "metric", "benchmark"]
+                  "rate", "metric", "benchmark", "figure", "quantity",
+                  "amount", "total", "average"]
     if any(w in text_lower for w in stat_words):
         return "stats_card"
 
     list_words = ["list", "top", "best", "essential", "key", "important",
-                  "principles", "rules", "tips"]
+                  "principles", "rules", "tips", "features", "benefits",
+                  "advantages", "disadvantages", "factors"]
     if any(w in text_lower for w in list_words):
         return "list"
+
+    # Technical/programming content
+    code_words = ["code", "function", "variable", "class", "method",
+                  "syntax", "programming", "script", "command", "terminal"]
+    if any(w in text_lower for w in code_words):
+        return "infographic"
+
+    # Security/vulnerability content
+    security_words = ["security", "vulnerability", "cve", "exploit", "patch",
+                      "threat", "attack", "defense", "protection"]
+    if any(w in text_lower for w in security_words):
+        return "infographic"
 
     # If we have many bullets, use infographic
     if len(bullets) >= 3:

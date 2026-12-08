@@ -19,5 +19,7 @@ pyyaml>=6.0
 # HTTP Requests
 requests>=2.31.0
 
-# DuckDuckGo search (for research.py)
-duckduckgo-search>=4.0.0
+# DuckDuckGo search (for research.py and discovery.py)
+ddgs>=8.0.0
+feedparser>=6.0.0
+requests>=2.31.0

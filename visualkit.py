@@ -278,9 +278,84 @@ def _paint_title(visual_content: dict, scene_text: str, w: int, h: int, duration
                 ssub = sub_img.copy()
                 ssub.putalpha(alpha)
                 sw_, sh_ = ssub.size
-                img.alpha_composite(ssub, (w // 2 - sw_ // 2, int(band * 0.55) + int(band * 0.30) + 8 - sh_ // 2))
+                sub_y = top + int(band * 0.74)
+                img.alpha_composite(ssub, (w // 2 - sw_ // 2, sub_y))
         else:
             return np.array(img)
+        return np.array(img)
+
+    return render
+
+
+def _paint_text(visual_content: dict, scene_text: str, w: int, h: int, duration: float,
+                accent: Tuple[int, int, int, int]) -> Callable[[float], np.ndarray]:
+    """Full-frame text card: a title plus wrapped explanation text.
+
+    This painter exists so a scene that is mostly explanation (a definition,
+    a key statement, a short narrative) still renders as a readable,
+    displayed text visual instead of a generic background.
+    """
+    title = (visual_content.get("title") or scene_text or "Overview").strip()
+    body = (visual_content.get("body") or "").strip()
+    if not body:
+        lines = visual_content.get("lines") or []
+        if isinstance(lines, str):
+            lines = [lines]
+        body = " ".join(str(x) for x in lines if str(x).strip())
+    if not body:
+        body = scene_text or title
+    keywords = [str(k).lower() for k in (visual_content.get("keywords") or []) if str(k).strip()]
+
+    pad = int(min(w, h) * 0.075)
+    box = [pad, pad, w - pad, h - pad]
+    inner_w = box[2] - box[0] - 80
+    tf = _ui(30, bold=True)
+    bf = _ui(21)
+    tmp = ImageDraw.Draw(_canvas(8, 8))
+    body_lines = _wrap(tmp, body, bf, inner_w)
+    max_lines = max(3, (box[3] - box[1] - 150) // 36)
+    body_lines = body_lines[:max_lines]
+    start, end = _reveal_window(duration)
+    slot = (end - start) / max(1, len(body_lines))
+
+    def _line_fragments(line: str):
+        """Split a line into (text, highlighted) runs for keyword emphasis."""
+        if not keywords:
+            return [(line, False)]
+        frags = []
+        pattern = re.compile(r"\b(" + "|".join(re.escape(k) for k in keywords) + r")\b", re.IGNORECASE)
+        pos = 0
+        for m in pattern.finditer(line):
+            if m.start() > pos:
+                frags.append((line[pos:m.start()], False))
+            frags.append((m.group(0), True))
+            pos = m.end()
+        if pos < len(line):
+            frags.append((line[pos:], False))
+        return frags or [(line, False)]
+
+    def render(t: float) -> np.ndarray:
+        img = _canvas(w, h)
+        _panel(img, tuple(box), PANEL, 18)
+        d = ImageDraw.Draw(img)
+        _draw_title_bar(img, title, accent, dots=False)
+        # Accent underline beneath the title.
+        d.rectangle([box[0] + 40, box[1] + 42, box[0] + 122, box[1] + 48], fill=accent)
+        d.text((box[0] + 40, box[1] + 60), title[:80], font=tf, fill=TEXT)
+        y = box[1] + 124
+        for i, line in enumerate(body_lines):
+            pr = _seg(t, start + i * slot, start + i * slot + 0.5)
+            if pr <= 0:
+                continue
+            alpha = int(255 * _ease(pr))
+            d.ellipse([box[0] + 44, y + 9, box[0] + 54, y + 19],
+                      fill=accent[:3] + (alpha,))
+            x = box[0] + 72
+            for frag, hot in _line_fragments(line):
+                col = accent[:3] + (alpha,) if hot else TEXT[:3] + (alpha,)
+                d.text((x, y), frag, font=bf, fill=col)
+                x += _tw(d, frag, bf)
+            y += 36
         return np.array(img)
 
     return render
@@ -948,6 +1023,80 @@ def _paint_comparison(visual_content: dict, scene_text: str, w: int, h: int, dur
     return render
 
 
+def _paint_statistic(visual_content: dict, scene_text: str, w: int, h: int, duration: float,
+                     accent: Tuple[int, int, int, int]) -> Callable[[float], np.ndarray]:
+    title = (visual_content.get("title") or scene_text or "Statistics").strip()
+    stats = visual_content.get("stats") or visual_content.get("items") or []
+    if not stats:
+        stats = [scene_text]
+    tf = _ui(26, bold=True)
+    val_f = _ui(42, bold=True)
+    lbl_f = _ui(16)
+    start, end = _reveal_window(duration)
+    rows = max(1, len(stats))
+
+    def render(t: float) -> np.ndarray:
+        img = _canvas(w, h)
+        _panel(img, (40, 40, w - 40, h - 40), PANEL, 20)
+        d = ImageDraw.Draw(img)
+        _draw_title_bar(img, title, accent, dots=False)
+        slot = (end - start) / max(1, rows)
+        y = 120
+        for i, st in enumerate(stats[:6]):
+            pr = _seg(t, start + i * slot, start + i * slot + 0.6)
+            if pr <= 0:
+                continue
+            if isinstance(st, dict):
+                value = str(st.get("value", ""))
+                label = str(st.get("label", ""))
+            else:
+                value = str(st)
+                label = ""
+            # Draw value
+            d.text((60, y), value, font=val_f, fill=accent[:3] + (int(255 * pr),))
+            if label:
+                d.text((60, y + 52), label[:60], font=lbl_f, fill=DIM[:3] + (int(255 * pr),))
+            y += 110
+        return np.array(img)
+
+    return render
+
+
+def _paint_timeline(visual_content: dict, scene_text: str, w: int, h: int, duration: float,
+                    accent: Tuple[int, int, int, int]) -> Callable[[float], np.ndarray]:
+    title = (visual_content.get("title") or scene_text or "Timeline").strip()
+    events = visual_content.get("events") or visual_content.get("items") or []
+    if not events:
+        events = [scene_text]
+    tf = _ui(24, bold=True)
+    ev_f = _ui(16)
+    start, end = _reveal_window(duration)
+    rows = max(1, len(events))
+
+    def render(t: float) -> np.ndarray:
+        img = _canvas(w, h)
+        _panel(img, (40, 40, w - 40, h - 40), PANEL, 20)
+        d = ImageDraw.Draw(img)
+        _draw_title_bar(img, title, accent, dots=False)
+        slot = (end - start) / max(1, rows)
+        y = 110
+        for i, ev in enumerate(events[:8]):
+            pr = _seg(t, start + i * slot, start + i * slot + 0.5)
+            if pr <= 0:
+                continue
+            # Draw timeline dot and line
+            cx = 80
+            d.ellipse([cx - 6, y + 4, cx + 6, y + 16], fill=accent[:3] + (int(255 * pr),))
+            if i < len(events) - 1:
+                d.line([cx, y + 16, cx, y + 50], fill=accent[:3] + (int(120 * pr),), width=2)
+            txt = str(ev)[:70]
+            d.text((110, y), txt, font=ev_f, fill=TEXT[:3] + (int(255 * pr),))
+            y += 56
+        return np.array(img)
+
+    return render
+
+
 def _paint_diagram(visual_content: dict, scene_text: str, w: int, h: int, duration: float,
                    accent: Tuple[int, int, int, int]) -> Callable[[float], np.ndarray]:
     nodes = [n for n in (visual_content.get("nodes") or []) if (n or "").strip()]
@@ -1001,6 +1150,7 @@ def _paint_diagram(visual_content: dict, scene_text: str, w: int, h: int, durati
 
 _PAINTERS = {
     "title_scene": _paint_title,
+    "text_scene": _paint_text,
     "list_scene": _paint_list,
     "terminal_scene": _paint_terminal,
     "code_scene": _paint_code,
@@ -1013,6 +1163,8 @@ _PAINTERS = {
     "success_scene": _paint_success,
     "comparison_scene": _paint_comparison,
     "diagram_scene": _paint_diagram,
+    "statistic_scene": _paint_statistic,
+    "timeline_scene": _paint_timeline,
 }
 
 
